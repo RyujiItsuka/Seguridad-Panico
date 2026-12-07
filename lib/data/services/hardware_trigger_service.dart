@@ -8,7 +8,7 @@ typedef EmergencyDispatchedCallback = void Function(String alertType, String sou
 typedef StopTrackingDialogCallback = void Function();
 
 /// Servicio que interactúa con la capa nativa de Android para:
-/// 1. Recibir activación de emergencia por 3 pulsaciones del botón de encendido o impacto físico en segundo plano.
+/// 1. Recibir activación de emergencia por 5 pulsaciones rápidas del botón de encendido o impacto físico en segundo plano.
 /// 2. Controlar el servicio en primer plano persistente en segundo plano (Foreground Service).
 /// 3. Gestionar la notificación interactiva de rastreo en vivo y apertura de diálogo de PIN.
 /// 4. Recuperar activaciones de emergencia ocurridas mientras la app estaba completamente cerrada (arranque en frío).
@@ -58,7 +58,7 @@ class HardwareTriggerService {
             final type = alertType ?? 'ROBO';
             final label = source.contains('sensor')
                 ? 'SENSOR ANTIRROBO (ARREBATO / FORCEJEO)'
-                : 'BOTÓN FÍSICO (3+ PULSACIONES SEGUIDAS)';
+                : 'BOTÓN FÍSICO (5 PULSACIONES SEGUIDAS)';
             EmergencyCountdownDialog.show(
               appNavigatorKey.currentContext!,
               alertType: type,
@@ -207,7 +207,7 @@ class HardwareTriggerService {
     }
   }
 
-  /// Permite simular las 3 pulsaciones del botón de encendido para pruebas rápidas
+  /// Permite simular las pulsaciones del botón de encendido para pruebas rápidas
   Future<void> simulatePowerButtonTriplePress() async {
     try {
       await _channel.invokeMethod('simulatePowerPress3x');

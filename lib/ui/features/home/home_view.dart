@@ -71,14 +71,14 @@ class _HomeViewState extends State<HomeView> with SingleTickerProviderStateMixin
       },
     );
 
-    // 2. Iniciar escucha del botón físico de encendido (3 pulsaciones consecutivas), sensores de fondo y servicio persistente
+    // 2. Iniciar escucha del botón físico de encendido (5 pulsaciones rápidas seguidas), sensores de fondo y servicio persistente
     _hardwareService.initialize(
       onTriggered: (source, [alertType]) {
         if (!mounted) return;
         final type = alertType ?? 'ROBO';
         final label = source.contains('sensor')
             ? 'SENSOR ANTIRROBO (ARREBATO / FORCEJEO)'
-            : 'BOTÓN DE ENCENDIDO (3+ PULSACIONES SEGUIDAS)';
+            : 'BOTÓN DE ENCENDIDO (5 PULSACIONES SEGUIDAS)';
         EmergencyCountdownDialog.show(
           context,
           alertType: type,

@@ -338,21 +338,21 @@ class MainActivity : FlutterFragmentActivity() {
                 if (now - lastKeyTime > 60L) {
                     lastKeyTime = now
 
-                    // Misma regla que el servicio: 3+ pulsaciones rápidas y consecutivas.
+                    // Misma regla que el servicio: 5 pulsaciones rápidas y seguidas.
                     val reached = EmergencyForegroundService.registerRapidPowerPress(physicalKeyTimestamps, now)
                     val count = physicalKeyTimestamps.size
                     android.util.Log.i("MainActivity", "🔘 Tecla física pulsada (código $keyCode). Acumuladas: $count")
 
                     if (reached) {
                         physicalKeyTimestamps.clear()
-                        android.util.Log.i("MainActivity", "⚡ DISPARO CONFIRMADO POR BOTONES FÍSICOS: 3+ pulsaciones rápidas")
+                        android.util.Log.i("MainActivity", "⚡ DISPARO CONFIRMADO POR BOTONES FÍSICOS: 5 pulsaciones rápidas")
                         EmergencyForegroundService.triggerConfirmedHaptic(this)
                         applyLockScreenFlags(true)
                         triggerPanicFromNative("physical_button_rapid", "ROBO")
                         return true
                     }
-                    // Sin háptico intermedio: NO vibrar en la 1ª ni 2ª pulsación para no
-                    // confundir a las personas. Solo vibra al completar el gesto (3+).
+                    // Sin háptico intermedio: NO vibrar de la 1ª a la 4ª pulsación para no
+                    // confundir a las personas. Solo vibra al completar el gesto (5).
                 }
             }
         }

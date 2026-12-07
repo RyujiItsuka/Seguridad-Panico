@@ -47,7 +47,7 @@ class HelpView extends StatelessWidget {
       respuesta:
           'Mantén presionado el botón rojo principal de la pantalla de inicio. Si tu teléfono '
           'tiene configurado el gesto de pánico, también puedes pulsar rápidamente el botón de '
-          'encendido 3 veces seguidas, incluso con la pantalla apagada.\n\n'
+          'encendido 5 veces seguidas (como un clic rápido), incluso con la pantalla apagada.\n\n'
           'Antes de enviar, la app muestra una cuenta regresiva para que puedas cancelar si fue '
           'un error. Si la dejas correr, la alerta se envía sola a la Central.',
     ),
@@ -75,8 +75,9 @@ class HelpView extends StatelessWidget {
       icono: Icons.gesture_rounded,
       pregunta: 'El gesto de pánico no se activa cuando lo hago',
       respuesta:
-          'El gesto requiere 3 pulsaciones rápidas seguidas del botón de encendido, no una sola. '
-          'Deben ser rápidas, con menos de un segundo entre una y otra.\n\n'
+          'El gesto requiere 5 pulsaciones rápidas seguidas del botón de encendido; la alerta empieza en la 5.ª. '
+          'Deben ser rápidas, con menos de un segundo entre una y otra: si haces una pausa más '
+          'larga, el conteo vuelve a empezar.\n\n'
           'Si aun así no responde, coméntalo al personal de la Central: puede que el detector '
           'necesite calibrarse para tu tipo de teléfono.',
     ),
