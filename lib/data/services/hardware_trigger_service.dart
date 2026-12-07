@@ -94,6 +94,25 @@ class HardwareTriggerService {
     checkPendingTriggers();
   }
 
+  /// Indica si la app ya está excluida de la optimización de batería de Android.
+  Future<bool> isIgnoringBatteryOptimizations() async {
+    try {
+      return await _channel.invokeMethod<bool>('isIgnoringBatteryOptimizations') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Abre el diálogo del sistema para excluir la app de la optimización de
+  /// batería. Sin esa exclusión, el rastreo en vivo se pausa con la pantalla apagada.
+  Future<void> requestIgnoreBatteryOptimizations() async {
+    try {
+      await _channel.invokeMethod('requestIgnoreBatteryOptimizations');
+    } catch (e) {
+      developer.log('Error solicitando exclusión de batería: $e', name: 'HardwareTriggerService');
+    }
+  }
+
   /// Cancela una emergencia activa en el servicio nativo de segundo plano
   Future<void> cancelEmergency() async {
     try {

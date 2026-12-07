@@ -1,7 +1,10 @@
 package com.alertaciudadana.alerta_ciudadana
 
+import android.Manifest
 import android.app.AlarmManager
 import android.app.KeyguardManager
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -95,6 +98,49 @@ class EmergencyForegroundService : Service() {
             }
         } catch (e: Exception) {
             android.util.Log.e("EmergencyService", "Error adquiriendo WakeLock de CPU: ${e.message}")
+        }
+    }
+
+    private fun hasLocationPermission(): Boolean =
+        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    // Pone el servicio en primer plano declarando EXPLÍCITAMENTE el tipo "location".
+    //
+    // Con la llamada sin tipo, Android puede dejar el servicio sin la capacidad de
+    // ubicación cuando la app no está visible: con la pantalla apagada entrega el
+    // GPS a cuentagotas (posición congelada ~1 min y luego un salto). Volver a
+    // llamarla con el tipo "location" mientras la app está visible (botón SOS)
+    // le devuelve al servicio el acceso continuo a la ubicación.
+    private fun startForegroundWithType(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val special = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else 0
+            val types = if (hasLocationPermission()) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or special
+            } else special
+            if (types != 0) {
+                try {
+                    startForeground(NOTIFICATION_ID, notification, types)
+                    return
+                } catch (e: Exception) {
+                    // Android 14+ rechaza "location" si la app está en segundo plano sin
+                    // permiso "todo el tiempo": se reintenta solo con "specialUse".
+                    android.util.Log.w("EmergencyService", "startForeground con ubicación rechazado: ${e.message}")
+                }
+                if (special != 0 && types != special) {
+                    try {
+                        startForeground(NOTIFICATION_ID, notification, special)
+                        return
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+        try {
+            startForeground(NOTIFICATION_ID, notification)
+        } catch (e: Exception) {
+            android.util.Log.e("EmergencyService", "Error en startForeground: ${e.message}")
         }
     }
 
@@ -417,7 +463,7 @@ class EmergencyForegroundService : Service() {
                 // Asegurar que el servicio permanezca en primer plano aunque se cierre la app
                 try {
                     val notification = buildCurrentNotification()
-                    startForeground(NOTIFICATION_ID, notification)
+                    startForegroundWithType(notification)
                 } catch (e: Exception) {
                     android.util.Log.e("EmergencyService", "Error re-lanzando foreground tras cierre de app: ${e.message}")
                 }
@@ -448,7 +494,7 @@ class EmergencyForegroundService : Service() {
                 val source = intent.getStringExtra(EXTRA_SOURCE) ?: "ui_button"
                 try {
                     val notification = buildCurrentNotification()
-                    startForeground(NOTIFICATION_ID, notification)
+                    startForegroundWithType(notification)
                 } catch (_: Exception) {}
                 startEmergencyFlow(source, alertType, "Despacho desde la aplicación ($source)")
                 return START_STICKY
@@ -472,7 +518,7 @@ class EmergencyForegroundService : Service() {
 
         try {
             val notification = buildCurrentNotification()
-            startForeground(NOTIFICATION_ID, notification)
+            startForegroundWithType(notification)
         } catch (e: Exception) {
             android.util.Log.e("EmergencyService", "Error en startForeground: ${e.message}")
         }
@@ -929,6 +975,14 @@ class EmergencyForegroundService : Service() {
 
         val candTrust = providerTrust(candidate.provider)
         val curTrust = providerTrust(current.provider)
+
+        // Si la posición actual quedó vieja (>15 s, típico con pantalla apagada) y el
+        // candidato es más reciente y razonablemente preciso, se acepta aunque venga
+        // de una fuente de menor confianza: es mejor que dejar la traza congelada.
+        val currentAgeMs = (candidate.elapsedRealtimeNanos - current.elapsedRealtimeNanos) / 1_000_000L
+        if (currentAgeMs > 15_000L && candidate.hasAccuracy() && candidate.accuracy <= 50f) {
+            return true
+        }
 
         // Regla de oro: jamás degradar de una fuente de mayor confianza a una menor,
         // salvo que el candidato sea drásticamente más preciso (>100m mejor).
@@ -1835,14 +1889,59 @@ class EmergencyForegroundService : Service() {
         }.start()
     }
 
+    // Edad (ms) de la última posición conocida, con reloj monotónico.
+    private fun activeLocationAgeMs(): Long {
+        val loc = activeLocation ?: return Long.MAX_VALUE
+        return (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
+    }
+
+    private var lastFreshFixRequest: Long = 0L
+
+    // Pide al GPS una posición NUEVA cuando la última quedó vieja (pantalla apagada).
+    private fun requestFreshFixIfStale() {
+        if (activeLocationAgeMs() < 10_000L) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastFreshFixRequest < 10_000L) return
+        lastFreshFixRequest = now
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+            .filter { try { lm.isProviderEnabled(it) } catch (_: Exception) { false } }
+        for (prov in providers) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    lm.getCurrentLocation(prov, null, mainExecutor) { loc ->
+                        if (loc != null && isBetterLocation(activeLocation, loc)) activeLocation = loc
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    lm.requestSingleUpdate(prov, object : LocationListener {
+                        override fun onLocationChanged(loc: Location) {
+                            if (isBetterLocation(activeLocation, loc)) activeLocation = loc
+                        }
+                        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                        override fun onProviderEnabled(provider: String) {}
+                        override fun onProviderDisabled(provider: String) {}
+                    }, Looper.getMainLooper())
+                }
+            } catch (_: SecurityException) {} catch (_: Exception) {}
+        }
+    }
+
     private fun startNativeLiveTrackingLoop() {
         stopNativeLiveTrackingLoop()
         acquireEmergencyWakeLock(120000L)
         liveTrackingHandler = android.os.Handler(Looper.getMainLooper())
+        // Reafirmar el servicio como "ubicación" y volver a suscribir el GPS a máxima
+        // prioridad, para que siga entregando posiciones con la pantalla apagada.
+        liveTrackingHandler?.post {
+            startForegroundWithType(buildCurrentNotification())
+            forceHighAccuracyGpsLock()
+        }
         liveTrackingRunnable = object : Runnable {
             override fun run() {
                 if (!isLiveTrackingActive) return
                 acquireEmergencyWakeLock(60000L)
+                requestFreshFixIfStale()
                 val reportId = activeEmergencyReportId
                 val loc = activeLocation
                 if (reportId != null) {
