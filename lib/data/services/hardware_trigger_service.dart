@@ -8,7 +8,7 @@ typedef EmergencyDispatchedCallback = void Function(String alertType, String sou
 typedef StopTrackingDialogCallback = void Function();
 
 /// Servicio que interactúa con la capa nativa de Android para:
-/// 1. Recibir activación de emergencia por 3 pulsaciones del botón de encendido o impacto físico en segundo plano.
+/// 1. Recibir activación de emergencia por 5 pulsaciones rápidas del botón de encendido o impacto físico en segundo plano.
 /// 2. Controlar el servicio en primer plano persistente en segundo plano (Foreground Service).
 /// 3. Gestionar la notificación interactiva de rastreo en vivo y apertura de diálogo de PIN.
 /// 4. Recuperar activaciones de emergencia ocurridas mientras la app estaba completamente cerrada (arranque en frío).
@@ -52,13 +52,18 @@ class HardwareTriggerService {
           final String source = args?['source'] as String? ?? 'power_button_3x';
           final String? alertType = args?['alertType'] as String?;
           developer.log('🚨 DISPARO NATIVO DE EMERGENCIA: $source ($alertType)', name: 'HardwareTriggerService');
+          // Si ya hay una alerta despachada con rastreo en vivo, no mostrar otra cuenta regresiva.
+          if ((await getActiveAlertState()).liveTrackingActive) {
+            developer.log('⛔ Ya hay una alerta activa: se ignora el nuevo disparo', name: 'HardwareTriggerService');
+            break;
+          }
           if (_onHardwareTriggered != null) {
             _onHardwareTriggered?.call(source, alertType);
           } else if (appNavigatorKey.currentContext != null) {
             final type = alertType ?? 'ROBO';
             final label = source.contains('sensor')
                 ? 'SENSOR ANTIRROBO (ARREBATO / FORCEJEO)'
-                : 'BOTÓN FÍSICO (3+ PULSACIONES SEGUIDAS)';
+                : 'BOTÓN FÍSICO (5 PULSACIONES SEGUIDAS)';
             EmergencyCountdownDialog.show(
               appNavigatorKey.currentContext!,
               alertType: type,
@@ -92,6 +97,55 @@ class HardwareTriggerService {
 
     // Verificar si la app fue abierta debido a una emergencia pendiente (arranque desde app cerrada)
     checkPendingTriggers();
+  }
+
+  /// Consulta al servicio nativo si hay una alerta ya despachada con rastreo en
+  /// vivo activo (la que solo se detiene con PIN o huella). Devuelve el
+  /// `id_reporte` oficial si se conoce.
+  Future<({bool liveTrackingActive, int? reportId})> getActiveAlertState() async {
+    try {
+      final Map? state = await _channel.invokeMapMethod('getActiveAlertState');
+      final active = state?['liveTrackingActive'] == true;
+      final raw = state?['reportId'];
+      return (liveTrackingActive: active, reportId: raw is int ? raw : null);
+    } catch (_) {
+      return (liveTrackingActive: false, reportId: null);
+    }
+  }
+
+  /// Fabricante del teléfono (por ejemplo "samsung"), para mostrar ayuda específica.
+  Future<String> getDeviceManufacturer() async {
+    try {
+      return (await _channel.invokeMethod<String>('getDeviceManufacturer')) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Abre los Ajustes del sistema.
+  Future<void> openSystemSettings() async {
+    try {
+      await _channel.invokeMethod('openSystemSettings');
+    } catch (_) {}
+  }
+
+  /// Indica si la app ya está excluida de la optimización de batería de Android.
+  Future<bool> isIgnoringBatteryOptimizations() async {
+    try {
+      return await _channel.invokeMethod<bool>('isIgnoringBatteryOptimizations') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Abre el diálogo del sistema para excluir la app de la optimización de
+  /// batería. Sin esa exclusión, el rastreo en vivo se pausa con la pantalla apagada.
+  Future<void> requestIgnoreBatteryOptimizations() async {
+    try {
+      await _channel.invokeMethod('requestIgnoreBatteryOptimizations');
+    } catch (e) {
+      developer.log('Error solicitando exclusión de batería: $e', name: 'HardwareTriggerService');
+    }
   }
 
   /// Cancela una emergencia activa en el servicio nativo de segundo plano
@@ -154,6 +208,8 @@ class HardwareTriggerService {
           Future.delayed(const Duration(milliseconds: 50), () {
             _onEmergencyDispatched?.call(alertType, source, nativeSuccess, null);
           });
+        } else if ((await getActiveAlertState()).liveTrackingActive) {
+          developer.log('⛔ Disparo pendiente ignorado: ya hay una alerta activa', name: 'HardwareTriggerService');
         } else {
           developer.log('🚨 DISPARO PENDIENTE AL ABRIR LA APP: $source ($alertType)', name: 'HardwareTriggerService');
           // Delay mínimo de 50ms para asegurar el primer frame montado
@@ -207,7 +263,7 @@ class HardwareTriggerService {
     }
   }
 
-  /// Permite simular las 3 pulsaciones del botón de encendido para pruebas rápidas
+  /// Permite simular las pulsaciones del botón de encendido para pruebas rápidas
   Future<void> simulatePowerButtonTriplePress() async {
     try {
       await _channel.invokeMethod('simulatePowerPress3x');

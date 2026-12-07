@@ -46,8 +46,10 @@ class HelpView extends StatelessWidget {
       pregunta: '¿Cómo activo la alerta de emergencia?',
       respuesta:
           'Mantén presionado el botón rojo principal de la pantalla de inicio. Si tu teléfono '
-          'tiene configurado el gesto de pánico, también puedes pulsar rápidamente el botón de '
-          'encendido 3 veces seguidas, incluso con la pantalla apagada.\n\n'
+          'tiene configurado el gesto de pánico, también puedes pulsar el botón de encendido '
+          '5 veces o más, seguidas (unas 2 por segundo), incluso con la pantalla apagada.\n\n'
+          'Si ya enviaste una alerta y su rastreo en vivo sigue activo, no se envía otra: primero '
+          'detén la actual con tu PIN o huella.\n\n'
           'Antes de enviar, la app muestra una cuenta regresiva para que puedas cancelar si fue '
           'un error. Si la dejas correr, la alerta se envía sola a la Central.',
     ),
@@ -75,8 +77,16 @@ class HelpView extends StatelessWidget {
       icono: Icons.gesture_rounded,
       pregunta: 'El gesto de pánico no se activa cuando lo hago',
       respuesta:
-          'El gesto requiere 3 pulsaciones rápidas seguidas del botón de encendido, no una sola. '
-          'Deben ser rápidas, con menos de un segundo entre una y otra.\n\n'
+          'El gesto requiere 5 o más pulsaciones seguidas del botón de encendido; la alerta '
+          'empieza en cuanto se detecta la 5.ª, aunque sigas pulsando. Pulsa a un ritmo de unas '
+          '2 por segundo: si lo haces demasiado rápido, el teléfono junta varias pulsaciones en '
+          'una; y si haces una pausa de más de 1,5 segundos, el conteo vuelve a empezar.\n\n'
+          'Algunos teléfonos usan ese mismo botón para sus propias funciones y no dejan que la '
+          'app cuente las pulsaciones. En Samsung, desactiva en Ajustes:\n'
+          '• Seguridad y emergencia → Emergencia SOS → "Pulsar la tecla lateral 5 veces".\n'
+          '• Funciones avanzadas → Tecla lateral → "Pulsar dos veces".\n'
+          'En otras marcas busca en Ajustes "Emergencia SOS" o "pulsar el botón de encendido".\n\n'
+          'Mientras tanto, el botón rojo de la app y el sensor de arrebato siguen funcionando.\n\n'
           'Si aun así no responde, coméntalo al personal de la Central: puede que el detector '
           'necesite calibrarse para tu tipo de teléfono.',
     ),

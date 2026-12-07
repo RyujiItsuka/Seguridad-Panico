@@ -22,6 +22,10 @@ class MainActivity : FlutterFragmentActivity() {
 
     companion object {
         const val EXTRA_TRIGGER_EMERGENCY = "EXTRA_TRIGGER_EMERGENCY"
+        /** Momento (ms) en que el servicio inició la emergencia que abrió la app. */
+        const val EXTRA_TRIGGER_TIME = "EXTRA_TRIGGER_TIME"
+        /** Más allá de este tiempo, un aviso de emergencia en el Intent se considera viejo. */
+        private const val TRIGGER_INTENT_MAX_AGE_MS = 60_000L
         const val EXTRA_STOP_TRACKING_PIN = "EXTRA_STOP_TRACKING_PIN"
         var instance: MainActivity? = null
     }
@@ -101,12 +105,29 @@ class MainActivity : FlutterFragmentActivity() {
         }
 
         if (intent.getBooleanExtra(EXTRA_TRIGGER_EMERGENCY, false)) {
-            applyLockScreenFlags(true)
             val src = intent.getStringExtra("source") ?: "power_button_3x"
             val alertType = intent.getStringExtra("alert_type") ?: "ROBO"
+            val triggerTime = intent.getLongExtra(EXTRA_TRIGGER_TIME, 0L)
             intent.removeExtra(EXTRA_TRIGGER_EMERGENCY)
+            intent.removeExtra(EXTRA_TRIGGER_TIME)
             intent.removeExtra("source")
             intent.removeExtra("alert_type")
+
+            // Android vuelve a entregar el Intent original al abrir la app desde
+            // "Recientes" o al recrearla tras cerrar el proceso. Ese aviso es viejo:
+            // la alerta ya se envió y no debe mostrarse otra vez "enviando alerta".
+            val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+            val isStale = triggerTime > 0L && System.currentTimeMillis() - triggerTime > TRIGGER_INTENT_MAX_AGE_MS
+            val countdownRunning = EmergencyForegroundService.isEmergencyActive &&
+                !EmergencyForegroundService.isEmergencyDispatched
+            if (fromHistory || isStale || !countdownRunning ||
+                EmergencyForegroundService.isLiveTrackingAlertActive(this)) {
+                android.util.Log.i("MainActivity", "Aviso de emergencia antiguo ignorado (historial=$fromHistory, viejo=$isStale, cuentaActiva=$countdownRunning)")
+                pendingTriggerEmergency = false
+                return
+            }
+
+            applyLockScreenFlags(true)
             pendingTriggerEmergency = true
             pendingSource = src
             pendingAlertType = alertType
@@ -152,6 +173,32 @@ class MainActivity : FlutterFragmentActivity() {
                     // "ENVIAR AHORA": salta la cuenta regresiva nativa y despacha de inmediato.
                     EmergencyForegroundService.dispatchNow(applicationContext)
                     result.success(true)
+                }
+                "isIgnoringBatteryOptimizations" -> {
+                    val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                    result.success(pm?.isIgnoringBatteryOptimizations(packageName) ?: true)
+                }
+                "requestIgnoreBatteryOptimizations" -> {
+                    // Abre el diálogo del sistema "¿Permitir que la app se ejecute siempre
+                    // en segundo plano?". Necesario para que el rastreo no se pause con
+                    // la pantalla apagada (Doze / ahorro de batería del fabricante).
+                    val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                    if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                        try {
+                            startActivity(
+                                Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                    .setData(android.net.Uri.parse("package:$packageName"))
+                            )
+                            result.success(true)
+                        } catch (_: Exception) {
+                            try {
+                                startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            } catch (_: Exception) {}
+                            result.success(false)
+                        }
+                    } else {
+                        result.success(true)
+                    }
                 }
                 "stopBackgroundService" -> {
                     EmergencyForegroundService.stopService(applicationContext)
@@ -208,6 +255,11 @@ class MainActivity : FlutterFragmentActivity() {
                             "source" to source,
                             "alertType" to alertType
                         ))
+                    } else if (EmergencyForegroundService.isLiveTrackingAlertActive(this)) {
+                        // La alerta ya salió y su rastreo sigue activo: nada pendiente que mostrar.
+                        prefs.edit().putBoolean("flutter.pending_emergency_active", false).apply()
+                        pendingTriggerEmergency = false
+                        result.success(mapOf("hasPending" to false))
                     } else if (isActive || pendingTriggerEmergency) {
                         prefs.edit()
                             .putBoolean("flutter.pending_emergency_active", false)
@@ -250,6 +302,41 @@ class MainActivity : FlutterFragmentActivity() {
                 "isNativeActive" -> {
                     result.success(true)
                 }
+                "getDeviceManufacturer" -> {
+                    result.success(Build.MANUFACTURER ?: "")
+                }
+                "openSystemSettings" -> {
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                // Estado de la alerta con rastreo en vivo (para no mostrar otra cuenta
+                // regresiva y para restaurar el banner de rastreo al reabrir la app).
+                "getActiveAlertState" -> {
+                    val active = EmergencyForegroundService.isLiveTrackingAlertActive(this)
+                    val reportId = if (active) EmergencyForegroundService.activeAlertReportId(this) else null
+                    result.success(mapOf(
+                        "liveTrackingActive" to active,
+                        "reportId" to reportId
+                    ))
+                }
+                // Token del ciudadano para el servicio nativo (cifrado con Keystore).
+                "setSessionToken" -> {
+                    val token = call.argument<String>("token")?.trim().orEmpty()
+                    if (token.isEmpty()) {
+                        SecureSessionStore.clear(applicationContext)
+                        result.success(false)
+                    } else {
+                        result.success(SecureSessionStore.saveToken(applicationContext, token))
+                    }
+                }
+                "clearSessionToken" -> {
+                    SecureSessionStore.clear(applicationContext)
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -271,6 +358,13 @@ class MainActivity : FlutterFragmentActivity() {
     fun triggerPanicFromNative(source: String, alertType: String = "ROBO"): Boolean {
         // Bloqueo total si el usuario no ha iniciado sesión
         if (!EmergencyForegroundService.isUserLoggedIn(this)) {
+            pendingTriggerEmergency = false
+            return false
+        }
+
+        // Con una alerta ya despachada y rastreo en vivo activo no se abre otra cuenta regresiva.
+        if (EmergencyForegroundService.isLiveTrackingAlertActive(this)) {
+            android.util.Log.i("MainActivity", "⛔ Ya hay una alerta activa con rastreo en vivo: no se muestra otra ($source)")
             pendingTriggerEmergency = false
             return false
         }
@@ -324,21 +418,21 @@ class MainActivity : FlutterFragmentActivity() {
                 if (now - lastKeyTime > 60L) {
                     lastKeyTime = now
 
-                    // Misma regla que el servicio: 3+ pulsaciones rápidas y consecutivas.
+                    // Misma regla que el servicio: 5 pulsaciones rápidas y seguidas.
                     val reached = EmergencyForegroundService.registerRapidPowerPress(physicalKeyTimestamps, now)
                     val count = physicalKeyTimestamps.size
                     android.util.Log.i("MainActivity", "🔘 Tecla física pulsada (código $keyCode). Acumuladas: $count")
 
                     if (reached) {
                         physicalKeyTimestamps.clear()
-                        android.util.Log.i("MainActivity", "⚡ DISPARO CONFIRMADO POR BOTONES FÍSICOS: 3+ pulsaciones rápidas")
+                        android.util.Log.i("MainActivity", "⚡ DISPARO CONFIRMADO POR BOTONES FÍSICOS: 5 pulsaciones rápidas")
                         EmergencyForegroundService.triggerConfirmedHaptic(this)
                         applyLockScreenFlags(true)
                         triggerPanicFromNative("physical_button_rapid", "ROBO")
                         return true
                     }
-                    // Sin háptico intermedio: NO vibrar en la 1ª ni 2ª pulsación para no
-                    // confundir a las personas. Solo vibra al completar el gesto (3+).
+                    // Sin háptico intermedio: NO vibrar de la 1ª a la 4ª pulsación para no
+                    // confundir a las personas. Solo vibra al completar el gesto (5).
                 }
             }
         }

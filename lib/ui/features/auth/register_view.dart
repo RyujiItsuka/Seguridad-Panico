@@ -457,7 +457,7 @@ class _RegisterViewState extends State<RegisterView> {
                           _buildPolicySection(
                             '4. Sensores de Hardware y Segundo Plano',
                             'La aplicación incorpora mecanismos autónomos de protección:\n'
-                            '• Detección de pulsación rápida (3 o más toques) del botón físico para pánico inmediato.\n'
+                            '• Detección de 5 pulsaciones rápidas y seguidas del botón de encendido para pánico inmediato.\n'
                             '• Sensores de movimiento (acelerómetro y giroscopio) para alertar tirones violentos o forcejeo (antirrobo).\n'
                             'Estos sensores operan bajo un servicio en primer plano persistente respetando el uso eficiente de batería.',
                           ),
