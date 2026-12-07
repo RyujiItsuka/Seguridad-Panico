@@ -174,6 +174,32 @@ class MainActivity : FlutterFragmentActivity() {
                     EmergencyForegroundService.dispatchNow(applicationContext)
                     result.success(true)
                 }
+                "isIgnoringBatteryOptimizations" -> {
+                    val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                    result.success(pm?.isIgnoringBatteryOptimizations(packageName) ?: true)
+                }
+                "requestIgnoreBatteryOptimizations" -> {
+                    // Abre el diálogo del sistema "¿Permitir que la app se ejecute siempre
+                    // en segundo plano?". Necesario para que el rastreo no se pause con
+                    // la pantalla apagada (Doze / ahorro de batería del fabricante).
+                    val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                    if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                        try {
+                            startActivity(
+                                Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                    .setData(android.net.Uri.parse("package:$packageName"))
+                            )
+                            result.success(true)
+                        } catch (_: Exception) {
+                            try {
+                                startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            } catch (_: Exception) {}
+                            result.success(false)
+                        }
+                    } else {
+                        result.success(true)
+                    }
+                }
                 "stopBackgroundService" -> {
                     EmergencyForegroundService.stopService(applicationContext)
                     result.success(true)
