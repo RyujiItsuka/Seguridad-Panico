@@ -208,19 +208,23 @@ class EmergencyForegroundService : Service() {
         //  sea idéntico y no se desincronice.
         // ────────────────────────────────────────────────────────────────────
 
-        /** Pulsaciones rápidas y seguidas necesarias: la alerta arranca en la 5.ª. */
+        /**
+         * Pulsaciones rápidas y seguidas necesarias: la alerta arranca en cuanto se
+         * detecta la 5.ª. Si la persona sigue pulsando, las pulsaciones extra no
+         * cancelan ni duplican la alerta (la emergencia ya está activa).
+         */
         const val POWER_MIN_PRESSES = 5
 
         /**
-         * Máxima separación (ms) entre dos pulsaciones para considerarlas "rápidas y
-         * seguidas". Si entre una pulsación y la siguiente pasa más tiempo, el conteo
-         * vuelve a empezar desde 1. (El encendido/apagado de pantalla tarda algo más
-         * que un clic de ratón, por eso el margen es de 1 s y no de 0,5 s.)
+         * Máxima separación (ms) entre dos pulsaciones DETECTADAS para considerarlas
+         * seguidas. Si pasa más tiempo, el conteo vuelve a empezar desde 1.
+         *
+         * Es más holgado que un clic de ratón porque cada pulsación solo se detecta
+         * cuando la pantalla se enciende o se apaga: al pulsar muy rápido, Android no
+         * siempre alcanza a cambiar el estado de la pantalla y se pierden eventos, lo
+         * que deja huecos mayores entre las pulsaciones que sí se detectan.
          */
-        const val POWER_MAX_GAP_MS = 1000L
-
-        /** Ventana total (ms) para completar las 5 pulsaciones (4 pausas de hasta 1 s). */
-        const val POWER_WINDOW_MS = 4000L
+        const val POWER_MAX_GAP_MS = 1500L
 
         /**
          * Registra una nueva pulsación dentro de una secuencia y evalúa si se completó
@@ -229,22 +233,22 @@ class EmergencyForegroundService : Service() {
          * Reglas:
          *  - Si transcurre más de [POWER_MAX_GAP_MS] desde la última pulsación, la
          *    secuencia se reinicia (dejan de ser "seguidas").
-         *  - Se conservan solo las pulsaciones dentro de [POWER_WINDOW_MS].
-         *  - Se dispara exactamente al llegar a [POWER_MIN_PRESSES] pulsaciones.
+         *  - No hay límite de tiempo total: mientras la persona siga pulsando sin
+         *    pausas largas, las pulsaciones se acumulan.
+         *  - Se dispara al llegar a [POWER_MIN_PRESSES] pulsaciones (5 o más).
          *
          * @param timestamps lista mutable con las marcas de tiempo de la secuencia en curso.
          * @param now marca de tiempo de la pulsación actual.
-         * @return true cuando se completó el gesto de 5 pulsaciones rápidas y seguidas.
+         * @return true cuando ya hay 5 o más pulsaciones rápidas y seguidas.
          */
         fun registerRapidPowerPress(timestamps: MutableList<Long>, now: Long): Boolean {
             // Pausa larga entre pulsaciones: la secuencia ya no es "seguida".
             if (timestamps.isNotEmpty() && (now - timestamps.last()) > POWER_MAX_GAP_MS) {
+                android.util.Log.i("EmergencyService", "↺ Pausa de ${now - timestamps.last()} ms: el conteo de pulsaciones vuelve a empezar")
                 timestamps.clear()
             }
 
-            timestamps.removeAll { now - it > POWER_WINDOW_MS }
             timestamps.add(now)
-
             return timestamps.size >= POWER_MIN_PRESSES
         }
 
