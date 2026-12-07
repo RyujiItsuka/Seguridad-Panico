@@ -9,6 +9,9 @@
          coordenadas incorrectas o fallback a la ciudad por defecto en los disparos por botón 3x / sensor. -->
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Pedir al usuario que excluya la app de la optimización de batería: sin esto,
+         Android y varios fabricantes pausan el rastreo en vivo con la pantalla apagada. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

@@ -9,6 +9,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/theme/app_theme.dart';
 import 'app_lock_service.dart';
+import 'hardware_trigger_service.dart';
 
 /// Servicio para obtención de ubicación GPS exacta en tiempo real del dispositivo
 class GpsLocationService {
@@ -223,6 +224,9 @@ class GpsLocationService {
         // lectura GPS; el requerimiento de background explícito se conserva en manifest
         // pero evitamos re-solicitarlo en cada reanudación.
         getCurrentLocation();
+        // UNA sola vez: pedir "Permitir todo el tiempo" y la exclusión de batería,
+        // necesarios para que el rastreo en vivo siga con la pantalla apagada.
+        if (context.mounted) await _ensureBackgroundTrackingReadyOnce(context);
         return true;
       }
 
@@ -344,6 +348,7 @@ class GpsLocationService {
               if (permission == LocationPermission.whileInUse && context.mounted) {
                 await _requestBackgroundLocation(context);
               }
+              await _requestBatteryExemption();
               getCurrentLocation(); // Pre-calentar satélites
             }
             return true;
@@ -358,6 +363,45 @@ class GpsLocationService {
       developer.log('Error verificando permisos de ubicación: $e', name: 'GpsLocationService');
     }
     return false;
+  }
+
+  static const String _keyBackgroundTrackingPrompted = 'rastreo_pantalla_apagada_solicitado_v1';
+
+  /// Pide, una sola vez por instalación, lo que el rastreo en vivo necesita para
+  /// seguir con la pantalla apagada: ubicación "todo el tiempo" y exclusión de la
+  /// optimización de batería. No vuelve a preguntar en cada reanudación.
+  static Future<void> _ensureBackgroundTrackingReadyOnce(BuildContext context) async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(_keyBackgroundTrackingPrompted) ?? false) return;
+      await prefs.setBool(_keyBackgroundTrackingPrompted, true);
+      final current = await Geolocator.checkPermission();
+      if (current == LocationPermission.whileInUse && context.mounted) {
+        await _requestBackgroundLocation(context);
+      }
+      await _requestBatteryExemption();
+    } catch (e) {
+      developer.log('Error preparando rastreo en segundo plano: $e', name: 'GpsLocationService');
+    }
+  }
+
+  /// Abre el diálogo del sistema para excluir la app de la optimización de batería.
+  static Future<void> _requestBatteryExemption() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      if (await HardwareTriggerService().isIgnoringBatteryOptimizations()) return;
+      AppLockService().isSystemDialogActive = true;
+      try {
+        await HardwareTriggerService().requestIgnoreBatteryOptimizations();
+      } finally {
+        await Future.delayed(const Duration(milliseconds: 600));
+        AppLockService().isSystemDialogActive = false;
+        AppLockService().recordUserActivity();
+      }
+    } catch (e) {
+      developer.log('Error solicitando exclusión de batería: $e', name: 'GpsLocationService');
+    }
   }
 
   /// Solicita el permiso de ubicación en SEGUNDO PLANO ("Permitir todo el tiempo").
@@ -420,7 +464,7 @@ class GpsLocationService {
               ),
               const SizedBox(height: 10),
               Text(
-                'Para que el rastreo satelital siga funcionando con la pantalla apagada o con la app cerrada durante un asalto, elige "PERMITIR TODO EL TIEMPO" en el siguiente mensaje del sistema.',
+                'Para que el rastreo satelital siga funcionando con la pantalla apagada o con la app cerrada durante un asalto, elige "PERMITIR TODO EL TIEMPO" en el siguiente mensaje del sistema (o en Ajustes > Permisos > Ubicación, si se abren).',
                 style: GoogleFonts.inter(
                   color: AppColors.textSecondary,
                   fontSize: 13,
@@ -466,6 +510,11 @@ class GpsLocationService {
         // declarado en el manifest, ya agregado).
         final upgraded = await Geolocator.requestPermission();
         developer.log('Permiso de ubicación tras solicitar fondo: $upgraded', name: 'GpsLocationService');
+        // En Android 11+ el sistema ya no ofrece "Permitir todo el tiempo" en el
+        // diálogo: hay que elegirlo en Ajustes > Permisos > Ubicación.
+        if (upgraded != LocationPermission.always) {
+          await Geolocator.openAppSettings();
+        }
       } finally {
         await Future.delayed(const Duration(milliseconds: 600));
         AppLockService().isSystemDialogActive = false;
