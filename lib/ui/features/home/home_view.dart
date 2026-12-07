@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../data/models/alert_category.dart';
@@ -53,10 +54,56 @@ class _HomeViewState extends State<HomeView> with SingleTickerProviderStateMixin
       // Solo solicitar permisos si no los tiene ya concedidos.
       // Esto evita volver a preguntar al regresar a la app con sesión activa.
       final hasPermission = await GpsLocationService.hasLocationPermission();
-      if (hasPermission) return;
-      if (!mounted) return;
-      await GpsLocationService.checkAndPromptLocationPermission(context);
+      if (!hasPermission && mounted) {
+        await GpsLocationService.checkAndPromptLocationPermission(context);
+      }
+      if (mounted) await _maybeShowPowerGestureNotice();
     });
+  }
+
+  /// Aviso de una sola vez: varias marcas (sobre todo Samsung) usan las pulsaciones
+  /// del botón de encendido para sus propias funciones (Emergencia SOS, doble
+  /// pulsación) y no dejan que la app las cuente. Se explica cómo desactivarlas.
+  Future<void> _maybeShowPowerGestureNotice() async {
+    const prefKey = 'aviso_gesto_encendido_v1';
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(prefKey) == true) return;
+    final manufacturer = (await _hardwareService.getDeviceManufacturer()).toLowerCase();
+    if (!mounted) return;
+    final isSamsung = manufacturer.contains('samsung');
+    final pasos = isSamsung
+        ? 'En Ajustes desactiva:\n'
+            '• Seguridad y emergencia → Emergencia SOS → "Pulsar la tecla lateral 5 veces".\n'
+            '• Funciones avanzadas → Tecla lateral → "Pulsar dos veces".'
+        : 'Busca en Ajustes "Emergencia SOS" o "pulsar el botón de encendido" y desactiva '
+            'las funciones que usen varias pulsaciones de ese botón.';
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Gesto de pánico con el botón de encendido'),
+        content: Text(
+          'Pulsa el botón de encendido 5 veces seguidas (unas 2 por segundo) para enviar '
+          'una alerta, incluso con la pantalla apagada.\n\n'
+          'Tu teléfono puede usar ese mismo botón para sus propias funciones y bloquear el '
+          'gesto de la app. $pasos\n\n'
+          'El botón rojo de la app y el sensor de arrebato funcionan igual.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _hardwareService.openSystemSettings();
+            },
+            child: const Text('Abrir Ajustes'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Entendido'),
+          ),
+        ],
+      ),
+    );
+    await prefs.setBool(prefKey, true);
   }
 
   void _initHardwareAndSensors() {
@@ -71,14 +118,14 @@ class _HomeViewState extends State<HomeView> with SingleTickerProviderStateMixin
       },
     );
 
-    // 2. Iniciar escucha del botón físico de encendido (3 pulsaciones consecutivas), sensores de fondo y servicio persistente
+    // 2. Iniciar escucha del botón físico de encendido (5 pulsaciones rápidas seguidas), sensores de fondo y servicio persistente
     _hardwareService.initialize(
       onTriggered: (source, [alertType]) {
         if (!mounted) return;
         final type = alertType ?? 'ROBO';
         final label = source.contains('sensor')
             ? 'SENSOR ANTIRROBO (ARREBATO / FORCEJEO)'
-            : 'BOTÓN DE ENCENDIDO (3+ PULSACIONES SEGUIDAS)';
+            : 'BOTÓN DE ENCENDIDO (5 PULSACIONES SEGUIDAS)';
         EmergencyCountdownDialog.show(
           context,
           alertType: type,
@@ -119,6 +166,20 @@ class _HomeViewState extends State<HomeView> with SingleTickerProviderStateMixin
         _showStopTrackingDialog(context, LocationTrackingService());
       },
     );
+
+    // 3. Si al abrir la app ya hay una alerta enviada con rastreo en vivo (por ejemplo,
+    //    disparada con el botón de encendido con la app cerrada), mostrar su banner
+    //    de rastreo en lugar de iniciar otra alerta. Así el botón principal queda
+    //    bloqueado y el ciudadano puede detenerla con su PIN o huella.
+    _hardwareService.getActiveAlertState().then((state) {
+      if (!mounted || !state.liveTrackingActive) return;
+      final tracking = LocationTrackingService();
+      if (!tracking.isTracking) {
+        tracking.startTracking(
+          alertId: state.reportId != null ? 'REP-${state.reportId}' : 'ALERTA-ACTIVA',
+        );
+      }
+    });
   }
 
   void _loadCitizenInfo() async {

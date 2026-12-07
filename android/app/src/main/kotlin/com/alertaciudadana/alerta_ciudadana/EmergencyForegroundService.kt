@@ -173,7 +173,7 @@ class EmergencyForegroundService : Service() {
         var isServiceRunning = false
 
         // Punto de entrada ÚNICO para disparar una emergencia desde cualquier origen
-        // (botón de encendido 3x, sensor, o botón de la UI). Garantiza UN solo despacho
+        // (botón de encendido 5 pulsaciones, sensor, o botón de la UI). Garantiza UN solo despacho
         // y UN solo id_reporte, sin importar quién lo inicie.
         fun triggerEmergency(context: Context, alertType: String, source: String) {
             try {
@@ -216,6 +216,41 @@ class EmergencyForegroundService : Service() {
         var isEmergencyDispatched: Boolean = false
         var activeEmergencyReportId: Long? = null
 
+        /** Preferencia que indica que hay una alerta despachada con rastreo en vivo activo. */
+        const val PREF_LIVE_TRACKING_ACTIVE = "flutter.native_live_tracking_active"
+        /** id_reporte de la alerta con rastreo en vivo activo (para restaurar la UI). */
+        const val PREF_ACTIVE_REPORT_ID = "flutter.native_active_report_id"
+
+        /**
+         * true si hay una alerta despachada cuyo rastreo en vivo sigue activo (la que
+         * solo se detiene con PIN o huella). Mientras sea así no se debe iniciar otra.
+         * Se guarda en preferencias para que sobreviva si Android reinicia el proceso.
+         */
+        fun isLiveTrackingAlertActive(context: Context): Boolean {
+            return try {
+                context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                    .getBoolean(PREF_LIVE_TRACKING_ACTIVE, false)
+            } catch (_: Exception) { false }
+        }
+
+        fun activeAlertReportId(context: Context): Long? {
+            return try {
+                val v = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                    .getLong(PREF_ACTIVE_REPORT_ID, 0L)
+                if (v > 0L) v else activeEmergencyReportId
+            } catch (_: Exception) { activeEmergencyReportId }
+        }
+
+        internal fun persistLiveTrackingState(context: Context, active: Boolean, reportId: Long?) {
+            try {
+                val edit = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE).edit()
+                    .putBoolean(PREF_LIVE_TRACKING_ACTIVE, active)
+                if (active && reportId != null) edit.putLong(PREF_ACTIVE_REPORT_ID, reportId)
+                if (!active) edit.remove(PREF_ACTIVE_REPORT_ID)
+                edit.apply()
+            } catch (_: Exception) {}
+        }
+
         fun isUserLoggedIn(context: Context): Boolean {
             return try {
                 val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
@@ -244,8 +279,8 @@ class EmergencyForegroundService : Service() {
         }
 
         // ────────────────────────────────────────────────────────────────────
-        //  Detección del gesto de pánico: "3 o más pulsaciones RÁPIDAS y
-        //  CONSECUTIVAS del botón de encendido".
+        //  Detección del gesto de pánico: "5 pulsaciones RÁPIDAS y SEGUIDAS del
+        //  botón de encendido" (como un clic repetido rápido del ratón).
         //
         //  Cada transición de pantalla (ACTION_SCREEN_OFF / ACTION_SCREEN_ON)
         //  equivale a UNA pulsación física real del botón de encendido. La MISMA
@@ -254,17 +289,23 @@ class EmergencyForegroundService : Service() {
         //  sea idéntico y no se desincronice.
         // ────────────────────────────────────────────────────────────────────
 
-        /** Número mínimo de pulsaciones rápidas para disparar la alerta. */
-        const val POWER_MIN_PRESSES = 3
+        /**
+         * Pulsaciones rápidas y seguidas necesarias: la alerta arranca en cuanto se
+         * detecta la 5.ª. Si la persona sigue pulsando, las pulsaciones extra no
+         * cancelan ni duplican la alerta (la emergencia ya está activa).
+         */
+        const val POWER_MIN_PRESSES = 5
 
-        /** Máxima separación (ms) entre dos pulsaciones para considerarlas "rápidas y consecutivas". */
-        const val POWER_MAX_GAP_MS = 1800L
-
-        /** Ventana total (ms) para completar las 3 pulsaciones. */
-        const val POWER_WINDOW_3_MS = 3500L
-
-        /** Ventana extendida (ms) cuando el usuario pulsa 5 o más veces (ráfaga de pánico). */
-        const val POWER_WINDOW_BURST_MS = 5000L
+        /**
+         * Máxima separación (ms) entre dos pulsaciones DETECTADAS para considerarlas
+         * seguidas. Si pasa más tiempo, el conteo vuelve a empezar desde 1.
+         *
+         * Es más holgado que un clic de ratón porque cada pulsación solo se detecta
+         * cuando la pantalla se enciende o se apaga: al pulsar muy rápido, Android no
+         * siempre alcanza a cambiar el estado de la pantalla y se pierden eventos, lo
+         * que deja huecos mayores entre las pulsaciones que sí se detectan.
+         */
+        const val POWER_MAX_GAP_MS = 1500L
 
         /**
          * Registra una nueva pulsación dentro de una secuencia y evalúa si se completó
@@ -272,36 +313,28 @@ class EmergencyForegroundService : Service() {
          *
          * Reglas:
          *  - Si transcurre más de [POWER_MAX_GAP_MS] desde la última pulsación, la
-         *    secuencia se reinicia (dejan de ser "consecutivas").
-         *  - Se conservan solo las pulsaciones dentro de la ventana deslizante.
-         *  - Se dispara con 3+ pulsaciones dentro de la ventana (5+ tienen margen extra).
+         *    secuencia se reinicia (dejan de ser "seguidas").
+         *  - No hay límite de tiempo total: mientras la persona siga pulsando sin
+         *    pausas largas, las pulsaciones se acumulan.
+         *  - Se dispara al llegar a [POWER_MIN_PRESSES] pulsaciones (5 o más).
          *
          * @param timestamps lista mutable con las marcas de tiempo de la secuencia en curso.
          * @param now marca de tiempo de la pulsación actual.
-         * @return true cuando se completó el gesto de 3+ pulsaciones rápidas.
+         * @return true cuando ya hay 5 o más pulsaciones rápidas y seguidas.
          */
         fun registerRapidPowerPress(timestamps: MutableList<Long>, now: Long): Boolean {
-            // Pausa larga entre pulsaciones: la secuencia ya no es "consecutiva".
+            // Pausa larga entre pulsaciones: la secuencia ya no es "seguida".
             if (timestamps.isNotEmpty() && (now - timestamps.last()) > POWER_MAX_GAP_MS) {
+                android.util.Log.i("EmergencyService", "↺ Pausa de ${now - timestamps.last()} ms: el conteo de pulsaciones vuelve a empezar")
                 timestamps.clear()
             }
 
-            val window = if (timestamps.size >= 5) POWER_WINDOW_BURST_MS else POWER_WINDOW_3_MS
-            timestamps.removeAll { now - it > window }
             timestamps.add(now)
-
-            if (timestamps.size < POWER_MIN_PRESSES) return false
-
-            val maxAllowed = if (timestamps.size >= 5) POWER_WINDOW_BURST_MS else POWER_WINDOW_3_MS
-            if (now - timestamps.first() <= maxAllowed) return true
-
-            // Fuera de ventana: conservar solo lo más reciente para el siguiente intento.
-            timestamps.removeAll { now - it > POWER_MAX_GAP_MS }
-            return false
+            return timestamps.size >= POWER_MIN_PRESSES
         }
 
-        // Nota: se eliminó el háptico intermedio (1ª/2ª pulsación) a propósito: solo debe
-        // vibrar al confirmar el gesto de 3+ pulsaciones (triggerConfirmedHaptic).
+        // Nota: se eliminó el háptico intermedio (1ª a 4ª pulsación) a propósito: solo debe
+        // vibrar al confirmar el gesto de 5 pulsaciones (triggerConfirmedHaptic).
 
         fun triggerConfirmedHaptic(context: Context) {
             try {
@@ -406,6 +439,7 @@ class EmergencyForegroundService : Service() {
                 }.start()
             }
             activeEmergencyReportId = null
+            persistLiveTrackingState(context, false, null)
 
             // Enviar orden inmediata de fin de rastreo y restauración de notificación al servicio
             try {
@@ -475,6 +509,12 @@ class EmergencyForegroundService : Service() {
             }
             ACTION_SET_TRACKING -> {
                 isLiveTrackingActive = intent.getBooleanExtra(EXTRA_IS_TRACKING, false)
+                // Si Android reinició el proceso, recuperar el id_reporte guardado para
+                // que el rastreo siga enviando puntos a la misma alerta.
+                if (isLiveTrackingActive && activeEmergencyReportId == null) {
+                    activeEmergencyReportId = activeAlertReportId(this)
+                }
+                persistLiveTrackingState(this, isLiveTrackingActive, activeEmergencyReportId)
                 if (!isLiveTrackingActive) {
                     stopNativeLiveTrackingLoop()
                     stopHighAccuracyGpsLock()
@@ -536,7 +576,7 @@ class EmergencyForegroundService : Service() {
                 "Protección de Seguridad Continua",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Monitoreo del botón de encendido (3x) y estado de protección"
+                description = "Monitoreo del botón de encendido (5 pulsaciones) y estado de protección"
                 setShowBadge(false)
             }
             manager?.createNotificationChannel(guardChannel)
@@ -599,7 +639,7 @@ class EmergencyForegroundService : Service() {
             return NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(smallIcon)
                 .setContentTitle("AlertaCiudadana - Protección Activa")
-                .setContentText("Monitoreando botón de encendido (3+ pulsaciones rápidas)")
+                .setContentText("Monitoreando botón de encendido (5 pulsaciones rápidas)")
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
                 .setContentIntent(appPendingIntent)
@@ -655,13 +695,13 @@ class EmergencyForegroundService : Service() {
                     powerPressTimestamps.clear()
                     lastScreenAction = null
                     lastButtonTriggerTime = now
-                    android.util.Log.i("EmergencyService", "⚡ DISPARO CONFIRMADO: 3+ pulsaciones rápidas del botón de encendido")
+                    android.util.Log.i("EmergencyService", "⚡ DISPARO CONFIRMADO: 5 pulsaciones rápidas del botón de encendido")
                     triggerConfirmedHaptic(this@EmergencyForegroundService)
                     onRapidPowerPressDetected()
                 }
-                // Sin háptico intermedio: NO vibrar en la 1ª ni 2ª pulsación (puede confundir
+                // Sin háptico intermedio: NO vibrar de la 1ª a la 4ª pulsación (puede confundir
                 // a las personas creyendo que la alarma ya se activó). Solo vibra al completar
-                // el gesto de 3+ pulsaciones.
+                // el gesto de 5 pulsaciones.
             }
         }
 
@@ -1130,7 +1170,7 @@ class EmergencyForegroundService : Service() {
     private fun onRapidPowerPressDetected() {
         if (!isUserLoggedIn(this)) return
         if (isEmergencyActive) return
-        startEmergencyFlow("power_button_rapid", "ROBO", "Se detectaron 3 o más pulsaciones rápidas y seguidas del botón de encendido")
+        startEmergencyFlow("power_button_rapid", "ROBO", "Se detectaron 5 pulsaciones rápidas y seguidas del botón de encendido")
     }
 
     private fun onTheftSnatchDetected(source: String, detailInfo: String) {
@@ -1146,6 +1186,14 @@ class EmergencyForegroundService : Service() {
 
         // Si ya hay una emergencia en curso y no ha sido cancelada, ignorar disparos adicionales de pánico
         if (isEmergencyActive && !isEmergencyDispatched) {
+            return
+        }
+
+        // Si ya hay una alerta despachada con rastreo en vivo (la que se detiene con PIN o
+        // huella), NO se envía otra: se ignora el nuevo disparo, venga de donde venga.
+        if (isLiveTrackingActive || isLiveTrackingAlertActive(this)) {
+            android.util.Log.i("EmergencyService", "⛔ Ya hay una alerta activa con rastreo en vivo: se ignora el nuevo disparo ($source)")
+            triggerConfirmedHaptic(this)
             return
         }
 
@@ -1180,6 +1228,7 @@ class EmergencyForegroundService : Service() {
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(MainActivity.EXTRA_TRIGGER_EMERGENCY, true)
+            putExtra(MainActivity.EXTRA_TRIGGER_TIME, emergencyTriggerTimestamp)
             putExtra("source", source)
             putExtra("alert_type", alertType)
         }
@@ -1484,11 +1533,11 @@ class EmergencyForegroundService : Service() {
                     else -> 7
                 }
                 val triggerLabel = when (source) {
-                    "power_button_rapid", "power_button_3x" -> "BOTÓN DE ENCENDIDO (3+ PULSACIONES RÁPIDAS SEGUIDAS) [MODO BOLSILLO / APP CERRADA]"
+                    "power_button_rapid", "power_button_3x" -> "BOTÓN DE ENCENDIDO (5 PULSACIONES RÁPIDAS SEGUIDAS) [MODO BOLSILLO / APP CERRADA]"
                     "sensor_antirrobo_acelerometro" -> "SENSOR ANTIRROBO (ARREBATO BRUSCO / ACELERÓMETRO)"
                     "sensor_antirrobo_giroscopio" -> "SENSOR ANTIRROBO (FORCEJEO BRUSCO / GIROSCOPIO)"
                     "sensor_antirrobo" -> "SENSOR ANTIRROBO (DETECCIÓN DE ROBO EN SEGUNDO PLANO)"
-                    "physical_button_3x", "physical_button_rapid" -> "BOTÓN FÍSICO RÁPIDO (3+ PULSACIONES SEGUIDAS) [ROBO]"
+                    "physical_button_3x", "physical_button_rapid" -> "BOTÓN FÍSICO RÁPIDO (5 PULSACIONES SEGUIDAS) [ROBO]"
                     else -> source
                 }
                 val latStr = String.format(Locale.US, "%.5f", lat)
@@ -1690,6 +1739,7 @@ class EmergencyForegroundService : Service() {
                 // 7. Activar rastreo en vivo si es ROBO
                 if (alertType == "ROBO") {
                     isLiveTrackingActive = true
+                    persistLiveTrackingState(this, true, createdReportId)
                     startNativeLiveTrackingLoop()
                     val notif = buildCurrentNotification()
                     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
