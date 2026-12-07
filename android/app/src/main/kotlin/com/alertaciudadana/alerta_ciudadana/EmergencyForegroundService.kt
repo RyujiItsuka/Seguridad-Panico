@@ -170,6 +170,41 @@ class EmergencyForegroundService : Service() {
         var isEmergencyDispatched: Boolean = false
         var activeEmergencyReportId: Long? = null
 
+        /** Preferencia que indica que hay una alerta despachada con rastreo en vivo activo. */
+        const val PREF_LIVE_TRACKING_ACTIVE = "flutter.native_live_tracking_active"
+        /** id_reporte de la alerta con rastreo en vivo activo (para restaurar la UI). */
+        const val PREF_ACTIVE_REPORT_ID = "flutter.native_active_report_id"
+
+        /**
+         * true si hay una alerta despachada cuyo rastreo en vivo sigue activo (la que
+         * solo se detiene con PIN o huella). Mientras sea así no se debe iniciar otra.
+         * Se guarda en preferencias para que sobreviva si Android reinicia el proceso.
+         */
+        fun isLiveTrackingAlertActive(context: Context): Boolean {
+            return try {
+                context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                    .getBoolean(PREF_LIVE_TRACKING_ACTIVE, false)
+            } catch (_: Exception) { false }
+        }
+
+        fun activeAlertReportId(context: Context): Long? {
+            return try {
+                val v = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                    .getLong(PREF_ACTIVE_REPORT_ID, 0L)
+                if (v > 0L) v else activeEmergencyReportId
+            } catch (_: Exception) { activeEmergencyReportId }
+        }
+
+        internal fun persistLiveTrackingState(context: Context, active: Boolean, reportId: Long?) {
+            try {
+                val edit = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE).edit()
+                    .putBoolean(PREF_LIVE_TRACKING_ACTIVE, active)
+                if (active && reportId != null) edit.putLong(PREF_ACTIVE_REPORT_ID, reportId)
+                if (!active) edit.remove(PREF_ACTIVE_REPORT_ID)
+                edit.apply()
+            } catch (_: Exception) {}
+        }
+
         fun isUserLoggedIn(context: Context): Boolean {
             return try {
                 val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
@@ -358,6 +393,7 @@ class EmergencyForegroundService : Service() {
                 }.start()
             }
             activeEmergencyReportId = null
+            persistLiveTrackingState(context, false, null)
 
             // Enviar orden inmediata de fin de rastreo y restauración de notificación al servicio
             try {
@@ -427,6 +463,12 @@ class EmergencyForegroundService : Service() {
             }
             ACTION_SET_TRACKING -> {
                 isLiveTrackingActive = intent.getBooleanExtra(EXTRA_IS_TRACKING, false)
+                // Si Android reinició el proceso, recuperar el id_reporte guardado para
+                // que el rastreo siga enviando puntos a la misma alerta.
+                if (isLiveTrackingActive && activeEmergencyReportId == null) {
+                    activeEmergencyReportId = activeAlertReportId(this)
+                }
+                persistLiveTrackingState(this, isLiveTrackingActive, activeEmergencyReportId)
                 if (!isLiveTrackingActive) {
                     stopNativeLiveTrackingLoop()
                     stopHighAccuracyGpsLock()
@@ -1093,6 +1135,14 @@ class EmergencyForegroundService : Service() {
             return
         }
 
+        // Si ya hay una alerta despachada con rastreo en vivo (la que se detiene con PIN o
+        // huella), NO se envía otra: se ignora el nuevo disparo, venga de donde venga.
+        if (isLiveTrackingActive || isLiveTrackingAlertActive(this)) {
+            android.util.Log.i("EmergencyService", "⛔ Ya hay una alerta activa con rastreo en vivo: se ignora el nuevo disparo ($source)")
+            triggerConfirmedHaptic(this)
+            return
+        }
+
         isEmergencyActive = true
         currentEmergencySource = source
         currentEmergencyAlertType = alertType
@@ -1124,6 +1174,7 @@ class EmergencyForegroundService : Service() {
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(MainActivity.EXTRA_TRIGGER_EMERGENCY, true)
+            putExtra(MainActivity.EXTRA_TRIGGER_TIME, emergencyTriggerTimestamp)
             putExtra("source", source)
             putExtra("alert_type", alertType)
         }
@@ -1634,6 +1685,7 @@ class EmergencyForegroundService : Service() {
                 // 7. Activar rastreo en vivo si es ROBO
                 if (alertType == "ROBO") {
                     isLiveTrackingActive = true
+                    persistLiveTrackingState(this, true, createdReportId)
                     startNativeLiveTrackingLoop()
                     val notif = buildCurrentNotification()
                     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
